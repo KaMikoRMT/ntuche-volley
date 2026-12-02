@@ -281,6 +281,15 @@
     .sheet-head .sh-sub { font-size: 12px; font-weight: 700; color: var(--muted); white-space: nowrap; }
     .sheet-close { border: 1px solid var(--chip-line); background: var(--chip); border-radius: 20px; padding: 6px 14px; font-weight: 700; font-size: 13px; flex: 0 0 auto; }
     .sheet-body { display: flex; flex-direction: column; gap: 8px; }
+    .rl-list { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; }
+    .rl-row { display: grid; grid-template-columns: 2.6em 3.4em minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 46px; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 0 10px; text-align: left; font-size: 14px; }
+    .rl-no { color: var(--muted); font-weight: 700; font-variant-numeric: tabular-nums; }
+    .rl-sc { font-weight: 800; font-variant-numeric: tabular-nums; }
+    .rl-sc.me { color: var(--score-text); } .rl-sc.opp { color: var(--loss-text); }
+    .rl-tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rl-go { color: var(--muted); font-size: 18px; }
+    .rl-team { margin-bottom: 4px; }
+    .live-tl { cursor: pointer; }
     .menu-item { display: flex; align-items: center; gap: 12px; min-height: 52px; border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 0 14px; font-size: 16px; font-weight: 700; text-align: left; width: 100%; }
     .menu-item .mi-icon { width: 24px; text-align: center; font-size: 18px; }
     .menu-item .mi-sub { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--muted); }
@@ -572,7 +581,7 @@
         <div class="band-sub col gutter"><span id="serveInfo"></span><span id="setInfo"></span></div>
     </header>
     <section class="strip">
-        <div class="col gutter"><div class="live-tl" id="liveTl"></div></div>
+        <div class="col gutter"><div class="live-tl" id="liveTl" data-action="rally-list" title="點一下修改某一球"></div></div>
         <div class="toast" id="toast" hidden></div>
     </section>
     <main class="pad col gutter" id="livePad"></main>
@@ -1263,6 +1272,45 @@ function popLastEntry(match, setIdx) {
     const set = match.sets[setIdx];
     if (!set || !set.log.length) return null;
     return set.log.pop();
+}
+// 修改中間的某一球。一球 = 它的結束事件（rid）＋前面同一球的「繼續」事件；之後的比分、發球、輪轉由重播自動重算
+function rallyRange(set, rid) {
+    const end = set ? set.log.findIndex(e => e.id === rid && e.k === 'ev' && e.out !== 'cont') : -1;
+    if (end < 0) return null;
+    let start = end;
+    while (start > 0 && set.log[start - 1].k === 'ev' && set.log[start - 1].out === 'cont') start--;
+    return { start, end };
+}
+// 把這一球改成另一個結果：保留原本的 id 與時間（覆盤資料跟著這一球）；改成不是待確認，就拿掉覆盤補的原因
+function replaceRally(match, setIdx, rid, ev) {
+    const set = match.sets[setIdx], r = rallyRange(set, rid);
+    if (!r) return false;
+    const old = set.log[r.end], next = Object.assign({}, ev, { id: old.id, t: old.t, edited: Date.now() });
+    if (next.pending) next.ts = old.ts || ev.ts || null; else delete next.ts;
+    set.log[r.end] = next;
+    if (!next.pending && match.review && match.review[rid]) delete match.review[rid].resolve;
+    return true;
+}
+// 刪掉這一球（連同同一球的「繼續」事件與覆盤資料）
+function deleteRally(match, setIdx, rid) {
+    const set = match.sets[setIdx], r = rallyRange(set, rid);
+    if (!r) return false;
+    set.log.splice(r.start, r.end - r.start + 1);
+    if (match.review) delete match.review[rid];
+    return true;
+}
+// 在這一球之前補一球（漏記的）
+function insertRallyBefore(match, setIdx, rid, ev) {
+    const set = match.sets[setIdx], r = rallyRange(set, rid);
+    if (!r) return false;
+    set.log.splice(r.start, 0, ev);
+    return true;
+}
+// 這一球開始前的狀態（比分、誰發球、場上誰）：修改時列候選球員、判斷能選哪些動作
+function stateBeforeRally(match, setIdx, rid) {
+    const set = match.sets[setIdx], r = rallyRange(set, rid);
+    if (!r) return null;
+    return replaySet(Object.assign({}, set, { log: set.log.slice(0, r.start) }), match);
 }
 function matchParticipants(match) {
     const s = new Set();
@@ -2628,6 +2676,36 @@ function runSelfTests() {
         const old = { system: '5-1', slots: { 1: 'A' }, libero: 'R' };
         eq([liberoFor(cloneLineup(old), 'us'), cloneLineup(old).libero2], ['R', null], '舊資料沒有 libero2');
     });
+    T('修改中間的某一球：改結果、刪除、補一球；之後的比分、發球、輪轉自動重算，覆盤資料跟著原本那一球', () => {
+        const m = fixtureMatch(), set = m.sets[0];
+        const before = replaySet(set, m);
+        eq(before.score, { us: 3, them: 2 });
+        const r2 = before.rallies[1];                                   // 第 2 球：我方得分
+        reviewSetReceive(m, r2.id, 'Y', 'good');
+        ok(replaceRally(m, 0, r2.id, buildEvent('t_opp_pt', null)), '改成對手好球');
+        let st = replaySet(set, m);
+        eq([st.score, st.rallies[1].id, st.rallies[1].winner], [{ us: 2, them: 3 }, r2.id, 'them'], '比分重算、id 不變');
+        eq(st.rallies[2].serve, 'them', '下一球改成對方發球');
+        eq(m.review[r2.id].receive.p, 'Y', '覆盤資料還在');
+        const st0 = stateBeforeRally(m, 0, st.rallies[2].id);
+        eq([st0.score, st0.serving], [{ us: 1, them: 1 }, 'them'], '這一球開始前的狀態');
+        ok(insertRallyBefore(m, 0, st.rallies[2].id, buildEvent('t_opp_err', null)), '補一球');
+        st = replaySet(set, m);
+        eq([st.rallies.length, st.rallies[2].winner, st.score], [6, 'us', { us: 3, them: 3 }], '補在第 3 球');
+        ok(deleteRally(m, 0, r2.id), '刪掉第 2 球');
+        st = replaySet(set, m);
+        eq([st.rallies.length, st.score, !!m.review[r2.id]], [5, { us: 3, them: 2 }, false], '刪除連覆盤資料一起');
+        // 待確認改成確定的結果：覆盤補的原因拿掉
+        const pend = buildEvent('t_pending', null, { ts: '12:03' }); set.log.push(pend);
+        reviewSetResolve(m, pend.id, { p: 'Y', skill: 'attack', det: 'spike' });
+        replaceRally(m, 0, pend.id, buildEvent('t_opp_pt', null));
+        eq([m.review[pend.id].resolve, set.log[set.log.length - 1].pending, 'ts' in set.log[set.log.length - 1]], [undefined, false, false]);
+        // 「繼續」事件屬於同一球：刪除時一起拿掉
+        const c = E('attack', 'cont', 'Z', 'spike'), end = E('attack', 'pt', 'Z', 'spike'); set.log.push(c, end);
+        const n = set.log.length; deleteRally(m, 0, end.id);
+        eq(set.log.length, n - 2, '同一球的繼續事件一起刪');
+        eq([replaceRally(m, 0, 'nope', end), deleteRally(m, 0, c.id)], [false, false], '找不到或只是繼續事件就不動');
+    });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
         const ev = m.sets[0].log.filter(e => e.out !== 'cont');
@@ -3908,6 +3986,68 @@ SHEETS.play = d => {
 };
 ACT['act'] = el => { closeSheet(); recordAction(el.dataset.id, el.dataset.pid); };
 
+
+/* ----- 修改中間的某一球（點比分軌跡或選單進來） ----- */
+ACT['rally-list'] = () => {
+    const m = liveMatch();
+    if (!m) return;
+    if (!curState(m).rallies.length) { showToast('這一局還沒有紀錄'); return; }
+    openSheet('rallyList', {});
+};
+SHEETS.rallyList = () => {
+    const m = liveMatch(), st = curState(m);
+    const rows = st.rallies.slice().reverse().map(r => `<button class="rl-row" data-action="rally-open" data-id="${esc(r.id)}"><span class="rl-no">#${r.no}</span><span class="rl-sc ${r.winner === 'us' ? 'me' : 'opp'}">${r.score.us}:${r.score.them}</span><span class="rl-tx">${esc(describeEntry(r.end, nameOf))}</span><span class="rl-go">›</span></button>`).join('');
+    return { title: `修改第 ${m.curSet + 1} 局的某一球`, sub: '最新的在最上面', html: `<div class="note">點要改的那一球。改完之後，後面每一球的比分、發球順序、輪轉都會自動重算。</div><div class="rl-list">${rows}</div>` };
+};
+ACT['rally-open'] = el => openSheet('rallyEdit', { rid: el.dataset.id, mode: null, pid: null, all: false });
+ACT['rally-mode'] = el => { Object.assign(ui.sheet, { mode: el.dataset.m || null, pid: null }); renderSheet(); };
+ACT['rally-pid'] = el => { ui.sheet.pid = el.dataset.id; renderSheet(); };
+ACT['rally-all'] = () => { ui.sheet.all = !ui.sheet.all; renderSheet(); };
+const rallyOf = (m, rid) => curState(m).rallies.find(r => r.id === rid) || null;
+SHEETS.rallyEdit = d => {
+    const m = liveMatch(), r = rallyOf(m, d.rid);
+    if (!r) return { title: '找不到這一球', html: '<button class="btn-solid brand block" data-action="rally-list">回到列表</button>' };
+    const head = `<div class="rv-result">第 ${r.no} 球（我 ${r.score.us}:${r.score.them} 對）：${esc(describeEntry(r.end, nameOf))}</div>`;
+    if (!d.mode) return {
+        title: `第 ${r.no} 球`,
+        html: head + menuItem('✏️', '改成別的結果', '記錯人或記錯動作', 'rally-mode', 'data-m="edit"')
+            + menuItem('➕', '在這一球之前補一球', '漏記的球', 'rally-mode', 'data-m="insert"')
+            + menuItem('🗑', '刪除這一球', '不該算的球（例如重打）', 'rally-del', '', 'danger')
+            + '<button class="btn-solid ghost block" data-action="rally-list">← 回到列表</button>'
+    };
+    const b = stateBeforeRally(m, m.curSet, d.rid);
+    const cands = d.all || !b.rotation ? m.roster.map(x => x.playerId) : b.onCourt.filter(Boolean).concat(b.libero ? [b.libero] : []);
+    let h = head + `<div class="sub-label">${d.mode === 'edit' ? '改成什麼' : '補上的那一球是什麼'}（這一球開始前 我 ${b.score.us}:${b.score.them} 對${b.serving === 'us' ? '・我方發球' : b.serving === 'them' ? '・對方發球' : ''}）</div>`;
+    h += `<div class="team-row rl-team">${[['t_opp_err', 'good'], ['t_opp_pt', 'bad'], ['t_pending', 'pend']].map(x => `<button class="tmbtn ${x[1]}" data-action="rally-apply" data-a="${x[0]}">${esc(ACTION_BY_ID[x[0]].label)}</button>`).join('')}</div>`;
+    h += `<div class="note">或先選球員：</div><div class="chips">${cands.map(pid => `<button type="button" class="chip${d.pid === pid ? ' on' : ''}" data-action="rally-pid" data-id="${esc(pid)}">${esc(nameOf(pid))}</button>`).join('')}<button type="button" class="chip${d.all ? ' on' : ''}" data-action="rally-all">${d.all ? '只列場上' : '列出全部'}</button></div>`;
+    if (d.pid) {
+        const vis = visibleActions({ playerId: d.pid, serving: b.serving, server: b.server, tracked: !!b.rotation, pos: posOf(m, d.pid) });
+        const sec = (cls, label, list) => `<div class="act-sec ${cls}"><b>${label}</b><div class="act-grid">${list.map(a => `<button class="abtn ${cls}" data-action="rally-apply" data-a="${a.id}" data-pid="${esc(d.pid)}">${esc(a.label)}</button>`).join('')}</div></div>`;
+        h += sec('score', '得分', vis.score) + sec('loss', '失分', vis.loss);
+    }
+    h += '<button class="btn-solid ghost block" data-action="rally-mode" data-m="">← 返回</button>';
+    return { title: d.mode === 'edit' ? `改第 ${r.no} 球` : `在第 ${r.no} 球之前補一球`, html: h };
+};
+ACT['rally-apply'] = el => {
+    const d = ui.sheet, m = liveMatch(), i = m.curSet, r = rallyOf(m, d.rid);
+    if (!r || !d.mode) return;
+    const ev = buildEvent(el.dataset.a, el.dataset.pid || null, el.dataset.a === 't_pending' ? { ts: null } : null);
+    const mode = d.mode, no = r.no;
+    commit(db => { const mm = db.matches[m.id]; if (mode === 'edit') replaceRally(mm, i, d.rid, ev); else insertRallyBefore(mm, i, d.rid, ev); touch(mm); });
+    closeSheet();
+    const st = curState(liveMatch());
+    showToast(`${mode === 'edit' ? `已修改第 ${no} 球` : `已在第 ${no} 球之前補上`}：${describeEntry(ev, nameOf)}　目前 ${scoreText(st)}`, ev.out === 'pt' || ev.out === 'opp_err' ? 'score' : 'loss');
+};
+ACT['rally-del'] = () => {
+    const d = ui.sheet, m = liveMatch(), i = m.curSet, r = rallyOf(m, d.rid);
+    if (!r) return;
+    const rid = d.rid, no = r.no, desc = describeEntry(r.end, nameOf);
+    askConfirm(`刪除第 ${no} 球（${desc}）？後面每一球的比分會往前算，這一球的覆盤資料也會一起刪掉。`, '刪除這一球', () => {
+        commit(db => { const mm = db.matches[m.id]; deleteRally(mm, i, rid); touch(mm); });
+        showToast(`已刪除第 ${no} 球　目前 ${scoreText(curState(liveMatch()))}`);
+    });
+};
+
 /* ----- 換人 ----- */
 ACT['sub-open'] = () => openSheet('sub', { outP: null, inP: null });
 SHEETS.sub = d => {
@@ -4023,6 +4163,7 @@ SHEETS.liveMenu = () => {
         h += `<div class="confirm-row">${menuItem('↺', '輪轉 －1', '', 'rot', 'data-dir="-1"')}${menuItem('↻', '輪轉 ＋1', '', 'rot', 'data-dir="1"')}</div>`;
         h += menuItem('✏️', '直接編輯目前號位', '', 'edit-lineup');
     }
+    if (st.rallies.length) h += menuItem('🔁', '修改某一球', '中間記錯了、漏記、不該算', 'rally-list');
     if (!set.log.length) h += menuItem('🏐', `設定第 ${m.curSet + 1} 局先發`, '', 'open-set-start');
     h += menuItem('🧭', `確認第 ${m.curSet + 1} 局每個人的位置`, '配球統計用', 'open-positions', `data-i="${m.curSet}"`);
     h += menuItem('➕', '加入今日球員', `${m.roster.length} 人`, 'add-today-open');
