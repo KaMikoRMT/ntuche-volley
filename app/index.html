@@ -521,9 +521,12 @@
     .pick-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 10px; align-items: center; text-align: left; border: 1px solid var(--chip-line); background: var(--chip); color: var(--ink); border-radius: 10px; padding: 8px 10px; min-height: 48px; }
     .pick-row.on { border-color: var(--chip-on); background: var(--surface); }
     .pk-box { width: 22px; height: 22px; border-radius: 6px; border: 2px solid var(--chip-line); display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--on-btn); }
+    .pick-row.rm.del { border-color: var(--loss); background: var(--surface); }
+    .pick-row.rm.del .pk-box { background: var(--loss); border-color: var(--loss); }
     .pick-row.on .pk-box { background: var(--chip-on); border-color: var(--chip-on); }
     .pk-main b, .pk-main small { display: block; }
     .pk-main small { color: var(--muted); font-size: 12px; }
+    .pk-main .tagx { font-size: 11px; padding: 1px 6px; margin-left: 4px; vertical-align: 1px; }
     .pk-res { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 14px; }
     .teamsw { position: sticky; top: 0; z-index: 4; padding-block: 8px; background: var(--bg); }
     .def-row { padding-block: 8px; border-top: 1px solid var(--line); }
@@ -1666,6 +1669,36 @@ function buildPublishObject(db, matchIds) {
     o.exportedAt = Date.now();
     return o;
 }
+// 合併上傳：雲端現有的 ＋ 這支手機選的。同一筆以 updatedAt 較新的為準（一樣新就用這支手機的）；
+// removeIds 從雲端拿掉；最後清掉沒有任何比賽用到的球員、隊伍、賽季
+function mergePublishObjects(cloud, local, removeIds) {
+    const o = newDb();
+    o.deviceId = local.deviceId;
+    ['players', 'seasons', 'teams', 'matches'].forEach(k => {
+        const base = (cloud && cloud[k]) || {};
+        Object.keys(base).forEach(id => { o[k][id] = clone(base[id]); });
+        Object.keys(local[k] || {}).forEach(id => {
+            const a = o[k][id], b = local[k][id];
+            if (!a || (b.updatedAt || 0) >= (a.updatedAt || 0)) o[k][id] = clone(b);
+        });
+    });
+    (removeIds || []).forEach(id => { delete o.matches[id]; });
+    return prunePublishObject(o);
+}
+function prunePublishObject(o) {
+    const pids = new Set(), tids = new Set(), sids = new Set();
+    Object.values(o.matches).forEach(m => {
+        matchParticipants(m).forEach(pid => pids.add(pid));
+        (m.roster || []).forEach(r => pids.add(r.playerId));
+        tids.add(m.teamId);
+    });
+    Object.keys(o.teams).forEach(id => { if (tids.has(id)) sids.add(o.teams[id].seasonId); });
+    Object.keys(o.players).forEach(id => { if (!pids.has(id)) delete o.players[id]; });
+    Object.keys(o.teams).forEach(id => { if (!tids.has(id)) delete o.teams[id]; });
+    Object.keys(o.seasons).forEach(id => { if (!sids.has(id)) delete o.seasons[id]; });
+    o.exportedAt = Date.now();
+    return o;
+}
 function dbIsEmpty(db) {
     return !['players', 'seasons', 'teams', 'matches'].some(k => Object.keys(db[k]).length);
 }
@@ -2705,6 +2738,29 @@ function runSelfTests() {
         const n = set.log.length; deleteRally(m, 0, end.id);
         eq(set.log.length, n - 2, '同一球的繼續事件一起刪');
         eq([replaceRally(m, 0, 'nope', end), deleteRally(m, 0, c.id)], [false, false], '找不到或只是繼續事件就不動');
+    });
+    T('合併上傳：雲端有的保留、同一場較新的為準、可以從雲端移除、沒用到的球員與隊伍清掉', () => {
+        const db = newDb();
+        const mk = (id, opp, t, pids) => { const m = newMatch({ teamId: t, opponent: opp, formatKey: 'bo3', date: '2026-12-01' }); m.id = id; m.roster = pids.map(p => ({ playerId: p, name: p, number: '', positions: [] })); m.updatedAt = 100; return m; };
+        const P = id => Object.assign(newPlayer({ name: id }), { id, updatedAt: 1 });
+        db.players = { X: P('X'), Y: P('Y'), Z: P('Z') };
+        db.seasons.s1 = { id: 's1', name: '114-1', updatedAt: 1 };
+        db.teams = { tA: { id: 'tA', seasonId: 's1', name: 'A隊', members: [], updatedAt: 1 }, tB: { id: 'tB', seasonId: 's1', name: 'B隊', members: [], updatedAt: 1 } };
+        db.matches = { m1: mk('m1', '甲', 'tA', ['X']), m2: mk('m2', '乙', 'tB', ['Y']) };
+        const cloud = buildPublishObject(db, ['m1', 'm2']);                 // 雲端已有 m1、m2（別人上傳的）
+        const mine = newDb(); Object.assign(mine.players, { X: P('X'), Z: P('Z') }); mine.seasons.s1 = db.seasons.s1; mine.teams.tA = db.teams.tA;
+        mine.matches = { m1: mk('m1', '甲（舊）', 'tA', ['X']), m3: mk('m3', '丙', 'tA', ['Z']) };
+        mine.matches.m1.updatedAt = 50;                                      // 這支手機的 m1 比雲端舊
+        let o = mergePublishObjects(cloud, buildPublishObject(mine, ['m1', 'm3']), []);
+        eq(Object.keys(o.matches).sort(), ['m1', 'm2', 'm3'], '別人的 m2 保留、新增 m3');
+        eq(o.matches.m1.opponent, '甲', '雲端較新就不被舊的蓋掉');
+        mine.matches.m1.updatedAt = 200;
+        o = mergePublishObjects(cloud, buildPublishObject(mine, ['m1']), []);
+        eq(o.matches.m1.opponent, '甲（舊）', '這支手機較新就更新');
+        o = mergePublishObjects(cloud, buildPublishObject(mine, []), ['m2']);
+        eq([Object.keys(o.matches), Object.keys(o.players), Object.keys(o.teams)], [['m1'], ['X'], ['tA']], '移除 m2，連 Y 與 B 隊一起清掉');
+        eq(Object.keys(mergePublishObjects(null, buildPublishObject(mine, ['m3']), []).matches), ['m3'], '第一次上傳（雲端是空的）');
+        ok(migrate(JSON.parse(JSON.stringify(o))).ok, '合併結果可以被讀回');
     });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
@@ -5167,21 +5223,37 @@ function ghError(status) {
     if (status === 409 || status === 422) return '雲端的檔案剛好被更新，請再按一次上傳。';
     return `GitHub 回應了錯誤（${status}），請稍後再試。`;
 }
-async function cloudPut(token, text) {
-    const h = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
-    for (let attempt = 0; attempt < 2; attempt++) {
-        let sha;
-        const g = await fetch(ghUrl(CLOUD.file), { headers: h, cache: 'no-store' });
-        if (g.ok) sha = (await g.json()).sha;
-        else if (g.status !== 404) throw new Error(ghError(g.status));
-        const body = { message: `publish ${new Date().toISOString()}`, content: btoa(text) };
-        if (sha) body.sha = sha;
-        const r = await fetch(ghUrl(CLOUD.file), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, h), body: JSON.stringify(body) });
-        if (r.ok) return true;
-        if ((r.status === 409 || r.status === 422) && attempt === 0) continue;
-        throw new Error(ghError(r.status));
+const ghHeaders = token => ({ Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' });
+// 上傳端：用金鑰讀雲端目前的檔案（內容與版本 sha）；還沒有檔案回傳 { sha: null, text: null }
+async function cloudFetchCurrent(token) {
+    const g = await fetch(ghUrl(CLOUD.file), { headers: ghHeaders(token), cache: 'no-store' });
+    if (g.status === 404) return { sha: null, text: null };
+    if (!g.ok) throw new Error(ghError(g.status));
+    const sha = (await g.json()).sha;
+    const b = await fetch(`https://api.github.com/repos/${CLOUD.repo}/git/blobs/${sha}`, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github.raw+json' }, cache: 'no-store' });
+    if (!b.ok) throw new Error(ghError(b.status));
+    return { sha, text: await b.text() };
+}
+// 寫一次：sha 對不上（別人剛好也上傳）GitHub 會回 409／422，由呼叫的人重抓、重新合併
+async function cloudPutOnce(token, text, sha) {
+    const body = { message: `publish ${new Date().toISOString()}`, content: btoa(text) };
+    if (sha) body.sha = sha;
+    const r = await fetch(ghUrl(CLOUD.file), { method: 'PUT', headers: Object.assign({ 'Content-Type': 'application/json' }, ghHeaders(token)), body: JSON.stringify(body) });
+    return { ok: r.ok, status: r.status };
+}
+// 解開雲端的檔案；觀看密碼不對或格式不認得就丟出說明（為了不蓋掉別人的資料，這種時候不上傳）
+async function cloudDecodeForMerge(text, viewPw) {
+    let env;
+    try { env = JSON.parse(text); } catch (e) { throw new Error('雲端的檔案格式不認得，為了不蓋掉它，這次不上傳。'); }
+    let plain;
+    try { plain = await decryptEnvelope(env, viewPw); } catch (e) {
+        if (e && e.message === 'bad-password') throw new Error('雲端資料的觀看密碼跟你這支手機設定的不一樣，無法合併，這次不上傳。請到「雲端設定」把觀看密碼改成跟其他上傳的人一樣。');
+        if (e && e.message === 'no-decompress') throw new Error('這個瀏覽器太舊，解不開雲端資料，請更新 Safari 或改用 Chrome。');
+        throw new Error('雲端的檔案格式不認得，為了不蓋掉它，這次不上傳。');
     }
-    return false;
+    const r = migrate(JSON.parse(plain));
+    if (!r.ok) throw new Error('雲端的資料讀不出來，為了不蓋掉它，這次不上傳。');
+    return r.db;
 }
 // 觀看端：不用 token。先用 API（較新），被限流或失敗再改讀 raw
 async function cloudGet() {
@@ -5201,7 +5273,7 @@ async function cloudGet() {
 
 /* --- 上傳端 --- */
 let cloudSecrets = null;       // 解鎖後放在記憶體：{ token, viewPw }，網頁關掉就沒了
-ui.cloud = { sel: null, busy: false, msg: '', done: null };
+ui.cloud = { sel: null, busy: false, msg: '', done: null, remove: new Set(), remote: { state: 'loading' } };
 const cloudConfigured = () => !!lsGet(CLOUD_KEYS.secrets);
 ACT['cloud-open'] = () => {
     if (!cloudSupported()) { showMessage('這個環境不能上傳', '需要用網址版（https）在手機或電腦的瀏覽器開啟，才有加密功能。'); return; }
@@ -5214,8 +5286,20 @@ function cloudOpenPick() {
     const rows = matchHistory(DB, null), saved = lsJson(CLOUD_KEYS.sel, null);
     const valid = new Set(rows.map(r => r.id));
     ui.cloud.sel = new Set((saved ? saved.filter(id => valid.has(id)) : rows.filter(r => r.status === 'done').map(r => r.id)));
-    ui.cloud.busy = false; ui.cloud.msg = ''; ui.cloud.done = null;
+    ui.cloud.busy = false; ui.cloud.msg = ''; ui.cloud.done = null; ui.cloud.remove = new Set(); ui.cloud.remote = { state: 'loading' };
     openSheet('cloudPick', {});
+    cloudLoadRemote();
+}
+// 讀雲端目前有哪些比賽（列在選場次畫面，可以標記移除；也用來標示這支手機的比賽在雲端是否已有、誰比較新）
+async function cloudLoadRemote() {
+    const c = ui.cloud;
+    try {
+        const cur = await cloudFetchCurrent(cloudSecrets.token);
+        c.remote = cur.text ? { state: 'ok', db: await cloudDecodeForMerge(cur.text, cloudSecrets.viewPw) } : { state: 'empty' };
+    } catch (e) {
+        c.remote = { state: 'error', msg: e && e.message && !/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? e.message : '沒有連上網路，讀不到雲端。' };
+    }
+    if (ui.sheet && ui.sheet.type === 'cloudPick') renderSheet();
 }
 SHEETS.cloudSetup = d => ({
     title: '雲端設定',
@@ -5264,23 +5348,46 @@ SHEETS.cloudPick = () => {
     const names = teamNamesInHistory();
     if (c.done) return {
         title: '上傳完成',
-        html: `<p class="confirm-text">已上傳 ${c.done.n} 場（${esc(fmtDateTime(c.done.at))}）。</p>
+        html: `<p class="confirm-text">已上傳：新增或更新 ${c.done.n} 場${c.done.removed ? `、移除 ${c.done.removed} 場` : ''}；雲端現在共 ${c.done.total} 場（${esc(fmtDateTime(c.done.at))}）。</p>
             <div class="note">隊友打開這個連結，輸入「觀看密碼」就能看到最新數據：</div>
             <textarea class="input-text" id="viewLinkOut" readonly rows="2">${esc(viewLink())}</textarea>
-            <div class="note">密碼不在連結裡，請另外傳給隊友。之後你再上傳，他們重新整理就會看到新的。</div>
+            <div class="note">密碼不在連結裡，請另外傳給隊友。之後誰再上傳，他們重新整理就會看到新的。</div>
             <button class="btn-solid brand block" data-action="cloud-copy-link">複製連結</button><button class="btn-solid ghost block" data-action="sheet-close">關閉</button>`
     };
-    const meta = lsJson(CLOUD_KEYS.meta, null);
+    const meta = lsJson(CLOUD_KEYS.meta, null), rm = c.remote || { state: 'loading' }, rdb = rm.state === 'ok' ? rm.db : null;
+    const tagOf = r => {
+        if (!rdb) return '';
+        const cm = rdb.matches[r.id];
+        if (!cm) return '<span class="tagx">雲端沒有</span>';
+        const lm = DB.matches[r.id];
+        return cm.updatedAt > lm.updatedAt ? '<span class="tagx">雲端較新</span>' : cm.updatedAt === lm.updatedAt ? '<span class="tagx">雲端一樣</span>' : '<span class="tagx win">這支較新</span>';
+    };
+    let remoteHtml;
+    if (rm.state === 'loading') remoteHtml = '<div class="note">讀取雲端中…</div>';
+    else if (rm.state === 'empty') remoteHtml = '<div class="note">雲端還沒有資料。</div>';
+    else if (rm.state === 'error') remoteHtml = `<div class="banner-warn">${esc(rm.msg)}</div>`;
+    else {
+        const list = matchHistory(rdb, null);
+        remoteHtml = `<div class="pick-list">${list.map(r => { const del = c.remove.has(r.id); return `<button type="button" class="pick-row rm${del ? ' del' : ''}" data-action="cloud-rm" data-id="${esc(r.id)}"><span class="pk-box">${del ? '✕' : ''}</span><span class="pk-main"><b>vs ${esc(r.opponent)}</b><small>${esc(r.date)}・${esc(teamLabel(rdb, r.teamId))}${del ? '・上傳時移除' : ''}</small></span><span class="pk-res">${r.result ? esc(r.result) + ' ' : ''}${r.us}:${r.them}</span></button>`; }).join('') || '<div class="empty">雲端沒有比賽。</div>'}</div>
+            <div class="note">點一下標記「上傳時從雲端移除」，再點一下取消。</div>`;
+    }
+    const canGo = !c.busy && rm.state !== 'loading' && rm.state !== 'error' && (c.sel.size || c.remove.size);
     return {
         title: '上傳到雲端',
-        html: `<p class="note">選要給隊友看的比賽。每次上傳都會用你選的場次「整份取代」雲端上的資料。${meta ? `上次上傳：${esc(fmtDateTime(meta.at))}（${meta.n} 場）。` : ''}</p>
+        html: `<p class="note">上傳會和雲端現有的比賽<b>合併</b>：勾選的比賽新增或更新到雲端（同一場以較新的為準），其他人上傳的比賽會保留。${meta ? `你上次上傳：${esc(fmtDateTime(meta.at))}。` : ''}</p>
+            <div class="sub-label">這支手機的比賽（勾選＝上傳）</div>
             <div class="chips"><button type="button" class="chip" data-action="cloud-pick-all" data-v="">全選</button><button type="button" class="chip" data-action="cloud-pick-none">全不選</button>${names.length > 1 ? names.map(n => `<button type="button" class="chip" data-action="cloud-pick-all" data-v="${esc(n)}">只選${esc(n)}</button>`).join('') : ''}</div>
-            <div class="pick-list">${rows.map(r => `<button type="button" class="pick-row${c.sel.has(r.id) ? ' on' : ''}" data-action="cloud-toggle" data-id="${esc(r.id)}"><span class="pk-box">${c.sel.has(r.id) ? '✓' : ''}</span><span class="pk-main"><b>vs ${esc(r.opponent)}</b><small>${esc(r.date)}・${esc(teamLabel(DB, r.teamId))}${r.status === 'live' ? '・進行中' : ''}</small></span><span class="pk-res">${r.result ? esc(r.result) + ' ' : ''}${r.us}:${r.them}</span></button>`).join('') || '<div class="empty">還沒有比賽。</div>'}</div>
+            <div class="pick-list">${rows.map(r => `<button type="button" class="pick-row${c.sel.has(r.id) ? ' on' : ''}" data-action="cloud-toggle" data-id="${esc(r.id)}"><span class="pk-box">${c.sel.has(r.id) ? '✓' : ''}</span><span class="pk-main"><b>vs ${esc(r.opponent)} ${tagOf(r)}</b><small>${esc(r.date)}・${esc(teamLabel(DB, r.teamId))}${r.status === 'live' ? '・進行中' : ''}</small></span><span class="pk-res">${r.result ? esc(r.result) + ' ' : ''}${r.us}:${r.them}</span></button>`).join('') || '<div class="empty">這支手機還沒有比賽。</div>'}</div>
+            <div class="sub-label">雲端上目前的比賽${rdb ? `（${Object.keys(rdb.matches).length} 場）` : ''}</div>
+            ${remoteHtml}
             ${c.msg ? `<div class="banner-warn">${esc(c.msg)}</div>` : ''}
-            <button class="btn-solid brand block" data-action="cloud-go"${c.busy || !c.sel.size ? ' disabled' : ''}>${c.busy ? '上傳中…' : `上傳 ${c.sel.size} 場`}</button>
+            <button class="btn-solid brand block" data-action="cloud-go"${canGo ? '' : ' disabled'}>${c.busy ? '上傳中…' : rm.state === 'loading' ? '讀取雲端中…' : `上傳（新增／更新 ${c.sel.size} 場${c.remove.size ? `、移除 ${c.remove.size} 場` : ''}）`}</button>
+            ${rm.state === 'error' ? '<button class="btn-solid ghost block" data-action="cloud-reload">重新讀取雲端</button>' : ''}
             <button class="btn-solid ghost block" data-action="cloud-settings">雲端設定</button>`
     };
 };
+ACT['cloud-rm'] = el => { const s = ui.cloud.remove, id = el.dataset.id; if (s.has(id)) s.delete(id); else s.add(id); renderSheet(); };
+ACT['cloud-reload'] = () => { ui.cloud.remote = { state: 'loading' }; ui.cloud.msg = ''; renderSheet(); cloudLoadRemote(); };
 ACT['cloud-toggle'] = el => { const s = ui.cloud.sel, id = el.dataset.id; if (s.has(id)) s.delete(id); else s.add(id); renderSheet(); };
 ACT['cloud-pick-none'] = () => { ui.cloud.sel.clear(); renderSheet(); };
 ACT['cloud-pick-all'] = el => {
@@ -5290,17 +5397,26 @@ ACT['cloud-pick-all'] = el => {
 };
 ACT['cloud-go'] = async () => {
     const c = ui.cloud;
-    if (c.busy || !c.sel.size || !cloudSecrets) return;
+    if (c.busy || !(c.sel.size || c.remove.size) || !cloudSecrets) return;
     c.busy = true; c.msg = ''; renderSheet();
-    const ids = Array.from(c.sel);
+    const ids = Array.from(c.sel), removeIds = Array.from(c.remove);
     try {
-        const obj = buildPublishObject(DB, ids);
-        const env = await encryptText(JSON.stringify(obj), cloudSecrets.viewPw);
-        env.at = Date.now(); env.n = ids.length;
-        await cloudPut(cloudSecrets.token, JSON.stringify(env));
+        let done = null;
+        for (let attempt = 0; attempt < 3 && !done; attempt++) {
+            const cur = await cloudFetchCurrent(cloudSecrets.token);
+            const cloudDb = cur.text ? await cloudDecodeForMerge(cur.text, cloudSecrets.viewPw) : null;
+            const merged = mergePublishObjects(cloudDb, buildPublishObject(DB, ids), removeIds);
+            const env = await encryptText(JSON.stringify(merged), cloudSecrets.viewPw);
+            env.at = Date.now(); env.n = Object.keys(merged.matches).length;
+            const r = await cloudPutOnce(cloudSecrets.token, JSON.stringify(env), cur.sha);
+            if (r.ok) { done = { n: ids.length, removed: removeIds.filter(id => cloudDb && cloudDb.matches[id]).length, total: env.n, at: env.at, db: merged }; break; }
+            if (r.status !== 409 && r.status !== 422) throw new Error(ghError(r.status));
+            // 別人剛好也在上傳：重抓最新的再合併一次
+        }
+        if (!done) throw new Error('雲端一直有人在更新，請稍等一下再上傳。');
         lsSet(CLOUD_KEYS.sel, JSON.stringify(ids));
-        lsSet(CLOUD_KEYS.meta, JSON.stringify({ at: env.at, n: ids.length }));
-        c.done = { n: ids.length, at: env.at };
+        lsSet(CLOUD_KEYS.meta, JSON.stringify({ at: done.at, n: done.total }));
+        c.done = done; c.remote = { state: 'ok', db: done.db }; c.remove = new Set();
     } catch (e) {
         c.msg = e && e.message && !/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? e.message : '沒有連上網路，請連上網路後再試一次。';
     }
