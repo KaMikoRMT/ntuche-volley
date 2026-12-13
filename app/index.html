@@ -1711,6 +1711,14 @@ function cloudPullObject(local, cloud) {
     o.settings = clone(local.settings);
     return o;
 }
+// 修改比賽資料（對手、賽事、日期、記錄者）；空白的對手顯示「未填寫」，日期格式不對就不改
+function updateMatchInfo(match, f) {
+    if ('opponent' in f) match.opponent = String(f.opponent || '').trim() || '未填寫';
+    if ('event' in f) match.event = String(f.event || '').trim();
+    if ('recorder' in f) match.recorder = String(f.recorder || '').trim();
+    if ('date' in f && /^\d{4}-\d{2}-\d{2}$/.test(String(f.date || ''))) match.date = f.date;
+    return touch(match);
+}
 // 刪除一場比賽（連同暫存區裡它的版本）
 function deleteMatch(db, id) {
     if (!db.matches[id]) return false;
@@ -2799,6 +2807,16 @@ function runSelfTests() {
         eq([local.matches.m1.updatedAt, !!local.matches.m2, local.teams.tB.memberIds], [200, true, ['Y']], '比賽更新、新增；新隊伍帶成員');
         local.matches_conflict.c1 = { id: 'c1', matchId: 'm2', at: 1, match: clone(local.matches.m2) };
         eq([deleteMatch(local, 'm2'), !!local.matches.m2, Object.keys(local.matches_conflict).length, deleteMatch(local, 'm2')], [true, false, 0, false]);
+    });
+    T('修改比賽資料：對手、賽事、日期、記錄者；空白對手顯示未填寫、日期格式不對就不改', () => {
+        const m = newMatch({ formatKey: 'bo3', date: '2026-12-01' }), t0 = m.updatedAt;
+        eq(m.opponent, '未填寫');
+        updateMatchInfo(m, { opponent: '  北辰  ', event: '系際盃', recorder: '小明', date: '2026-12-05' });
+        eq([m.opponent, m.event, m.recorder, m.date], ['北辰', '系際盃', '小明', '2026-12-05']);
+        ok(m.updatedAt >= t0, '更新時間');
+        updateMatchInfo(m, { opponent: '', date: '12/5' });
+        eq([m.opponent, m.date], ['未填寫', '2026-12-05']);
+        updateMatchInfo(m, { event: '' }); eq([m.event, m.opponent], ['', '未填寫'], '只改有給的欄位');
     });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
@@ -4261,6 +4279,7 @@ SHEETS.liveMenu = () => {
     if (!set.log.length) h += menuItem('🏐', `設定第 ${m.curSet + 1} 局先發`, '', 'open-set-start');
     h += menuItem('🧭', `確認第 ${m.curSet + 1} 局每個人的位置`, '配球統計用', 'open-positions', `data-i="${m.curSet}"`);
     h += menuItem('➕', '加入今日球員', `${m.roster.length} 人`, 'add-today-open');
+    h += menuItem('📝', '修改比賽資料', '對手、賽事、日期、記錄者', 'match-info', `data-id="${esc(m.id)}"`);
     h += menuItem('📤', '匯出本場紀錄檔', '.json', 'export-match', `data-id="${esc(m.id)}"`);
     h += menuItem('🏁', '結束比賽（存檔）', '', 'finish-match', '', 'danger');
     h += menuItem('🗑', '刪除這場比賽', '紀錄全部刪掉', 'match-del', `data-id="${esc(m.id)}"`, 'danger');
@@ -4872,6 +4891,7 @@ function reportHtml(m) {
             ${ms.rallies ? `<div class="rp-jump">${[['viz', '攻防'], ['pdef', '接發防守'], ['dist', '配球'], ['table', '個人表']].map(x => `<button type="button" data-action="rp-jump" data-k="${x[0]}">${x[1]}</button>`).join('')}<button type="button" class="img" data-action="rp-image">存成圖片</button></div>` : ''}</div>`;
     if (!ms.rallies) return h + `<div class="empty">這個範圍還沒有紀錄。</div>
         ${VIEW_MODE ? '' : `<div class="card rp-card">${m.status === 'live' ? `<button class="btn-solid brand block" data-action="resume-match" data-id="${esc(m.id)}">繼續記錄</button>` : `<button class="btn-solid ghost block" data-action="reopen-match" data-id="${esc(m.id)}">重新開啟紀錄（補記或修正）</button>`}
+        <button class="btn-solid ghost block" data-action="match-info" data-id="${esc(m.id)}">修改比賽資料（對手、日期…）</button>
         <button class="btn-solid danger block" data-action="match-del" data-id="${esc(m.id)}">刪除這場比賽</button></div>`}</div>`;
     // 比分軌跡
     h += `<div class="card rp-card" data-html2canvas-ignore><h2>比分軌跡</h2>${sum.sets.filter(x => x.started && (idx === null || x.no - 1 === idx)).map(x => `<div><div class="sub-label">第 ${x.no} 局　${x.score.us}:${x.score.them}</div><div class="tl-scroll">${timelineTable(setTimeline(x.state), 0, 'tl-live')}</div></div>`).join('')}</div>`;
@@ -4918,7 +4938,8 @@ function reportHtml(m) {
         <button class="btn-solid block" data-action="export-csv">匯出${scope}數據表（CSV）</button>
         ${VIEW_MODE ? '' : `<button class="btn-solid ghost block" data-action="export-match" data-id="${esc(m.id)}">匯出這一場的紀錄檔（.json）</button>`}
         ${VIEW_MODE ? '' : m.status === 'live' ? `<button class="btn-solid ghost block" data-action="resume-match" data-id="${esc(m.id)}">繼續記錄</button>` : `<button class="btn-solid ghost block" data-action="reopen-match" data-id="${esc(m.id)}">重新開啟紀錄（補記或修正）</button>`}
-        ${VIEW_MODE ? '' : `<button class="btn-solid danger block" data-action="match-del" data-id="${esc(m.id)}">刪除這場比賽</button>`}</div></div>`;
+        ${VIEW_MODE ? '' : `<button class="btn-solid ghost block" data-action="match-info" data-id="${esc(m.id)}">修改比賽資料（對手、日期…）</button>
+        <button class="btn-solid danger block" data-action="match-del" data-id="${esc(m.id)}">刪除這場比賽</button>`}</div></div>`;
     return h;
 }
 ACT['rp-jump'] = el => { const t = $('#reportPage').querySelector(`[data-sec="${el.dataset.k}"]`); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
@@ -5545,6 +5566,31 @@ function viewBannerHtml() {
     return `<div class="view-banner"><span>唯讀・資料更新於 ${esc(viewEnv && viewEnv.at ? fmtDateTime(viewEnv.at) : '—')}</span><span><button class="btn-solid ghost small" data-action="view-refresh">重新整理</button> <button class="btn-solid ghost small" data-action="view-exit">切換到本機紀錄</button></span></div>`;
 }
 
+
+/* ----- 修改比賽資料（對手、賽事、日期、記錄者） ----- */
+ACT['match-info'] = el => {
+    const m = DB.matches[el.dataset.id];
+    if (!m) return;
+    Object.assign(ui.fields, { miOpp: m.opponent === '未填寫' ? '' : m.opponent, miEvent: m.event || '', miDate: m.date || dateStr(), miRec: m.recorder || '' });
+    openSheet('matchInfo', { id: m.id });
+};
+SHEETS.matchInfo = d => ({
+    title: '修改比賽資料',
+    html: `<div class="field"><span>對手</span><input class="input-text" data-field="miOpp" value="${esc(F('miOpp', ''))}" placeholder="例如：宜大化材" autocomplete="off"></div>
+        <div class="field-row"><div class="field"><span>賽事名稱（可空）</span><input class="input-text" data-field="miEvent" value="${esc(F('miEvent', ''))}" placeholder="例如：系際盃" autocomplete="off"></div>
+        <div class="field"><span>日期</span><input type="date" class="input-text" data-field="miDate" value="${esc(F('miDate', ''))}"></div></div>
+        <div class="field"><span>記錄者（可空）</span><input class="input-text" data-field="miRec" value="${esc(F('miRec', ''))}" autocomplete="off"></div>
+        <div class="note">每一球的紀錄不會變動。已經上傳到雲端的，要再上傳一次雲端才會更新。</div>
+        <div class="confirm-row"><button class="btn-solid ghost" data-action="sheet-close">取消</button><button class="btn-solid brand" data-action="match-info-save">儲存</button></div>`
+});
+ACT['match-info-save'] = () => {
+    const d = ui.sheet;
+    if (!d || d.type !== 'matchInfo' || !DB.matches[d.id]) return;
+    const f = { opponent: F('miOpp', ''), event: F('miEvent', ''), date: F('miDate', ''), recorder: F('miRec', '') };
+    commit(db => { updateMatchInfo(db.matches[d.id], f); });
+    closeSheet();
+    gtoast('已更新比賽資料');
+};
 
 /* ----- 刪除比賽 ----- */
 ACT['match-del'] = el => {
