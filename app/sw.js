@@ -1,5 +1,6 @@
 /* Service Worker：讓網址版可以離線開啟。
    - 程式本體（index.html 等）：網路優先（有網路就拿最新版，約 2.5 秒沒回應就用快取），離線用快取。
+     向網路拿的時候一律請瀏覽器先跟伺服器確認（cache: 'no-cache'），不用瀏覽器自己存的舊副本，所以剛發佈的新版重開就看得到。
    - 匯出用的函式庫（cdnjs 的 html2canvas、jsPDF）：用過一次就存起來，之後離線也能匯出。
    改了 index.html 之後，不需要改這裡的版本；只有 SHELL 清單變了才要把 VERSION 加一。 */
 const VERSION = 'ntuche-volley-v1';
@@ -16,7 +17,7 @@ function networkFirst(req, fallbackKey) {
         let settled = false;
         const useCache = () => caches.match(req).then(r => r || caches.match(fallbackKey)).then(r => { if (!settled) { settled = true; resolve(r || Response.error()); } });
         const timer = setTimeout(useCache, 2500);
-        fetch(req).then(res => {
+        fetch(req, { cache: 'no-cache' }).then(res => {
             clearTimeout(timer);
             if (res && res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
             if (!settled) { settled = true; resolve(res); }

@@ -1790,15 +1790,29 @@ function describeMerge(plan, incoming, local) {
 }
 function applyMerge(local, incoming, plan) {
     if (plan.adoptSettings) local.settings = Object.assign(clone(DEFAULT_SETTINGS), clone(incoming.settings));
+    const touchedTeams = [];
     plan.items.forEach(it => {
         if (it.action === 'same') return;
-        const inc = incoming[it.kind][it.id];
+        const inc = incoming[it.kind][it.id], old = local[it.kind][it.id];
         if (it.conflict) {
             const cid = uid('c_');
-            const loser = it.action === 'update' ? local[it.kind][it.id] : inc;
+            const loser = it.action === 'update' ? old : inc;
             local.matches_conflict[cid] = { id: cid, matchId: it.id, at: Date.now(), match: clone(loser) };
         }
         if (it.action === 'add' || it.action === 'update') local[it.kind][it.id] = clone(inc);
+        // 球員：名單檔、雲端都不帶備註，帶進來的備註是空的就保留本機原本的
+        if (it.kind === 'players' && it.action === 'update' && old && old.note && !inc.note) local.players[it.id].note = old.note;
+        // 隊伍成員：兩邊合起來（不是整份取代），避免兩個人各自加人時有一邊的人不見
+        if (it.kind === 'teams' && old && inc && (it.action === 'update' || it.action === 'keep')) {
+            const t = local.teams[it.id];
+            t.memberIds = (old.memberIds || []).concat(inc.memberIds || []).filter((pid, i, a) => a.indexOf(pid) === i && local.players[pid]);
+            touchedTeams.push(t);
+        }
+    });
+    // 合起來之後，同一賽季同一個人只留在一隊：留在比較晚改的那一隊（最近一次被移過去的）
+    touchedTeams.forEach(t => {
+        t.memberIds = t.memberIds.filter(pid => !Object.values(local.teams).some(o => o !== t && o.seasonId === t.seasonId && (o.memberIds || []).indexOf(pid) !== -1 && (o.updatedAt || 0) > (t.updatedAt || 0)));
+        t.defaultLineup = cleanLineup(t.defaultLineup, t.memberIds);
     });
     plan.conflictsToAdd.forEach(cid => { local.matches_conflict[cid] = clone(incoming.matches_conflict[cid]); });
     return local;
@@ -2817,6 +2831,27 @@ function runSelfTests() {
         updateMatchInfo(m, { opponent: '', date: '12/5' });
         eq([m.opponent, m.date], ['未填寫', '2026-12-05']);
         updateMatchInfo(m, { event: '' }); eq([m.event, m.opponent], ['', '未填寫'], '只改有給的欄位');
+    });
+    T('匯入名單：隊伍成員兩邊合起來、同一賽季只留在較新的那一隊；空白備註不蓋掉本機的；舊比賽不受影響', () => {
+        const mine = newDb(), P = (id, upd, note) => Object.assign(newPlayer({ name: id }), { id, updatedAt: upd, note: note || '' });
+        mine.players = { X: P('X', 1, '腳踝舊傷'), Y: P('Y', 1), L: P('L', 5) };
+        mine.seasons.s1 = { id: 's1', name: '114-1', updatedAt: 1 };
+        mine.teams = { tA: { id: 'tA', seasonId: 's1', name: 'A隊', memberIds: ['X', 'Y', 'L'], updatedAt: 5 }, tB: { id: 'tB', seasonId: 's1', name: 'B隊', memberIds: [], updatedAt: 1 } };
+        const m = newMatch({ teamId: 'tA', opponent: 'O', formatKey: 'bo3', roster: [{ id: 'X', name: 'X', number: '', positions: [] }] });
+        m.sets[0].log.push(E('attack', 'pt', 'X', 'spike')); mine.matches[m.id] = m;
+        const before = JSON.stringify(m);
+        // 對方：在 A 隊加了 W（較新）、改了 X 的背號（較新，名單檔沒有備註）；把 Y 移到 B 隊（B 較新）
+        const theirs = exportRosterObject(mine);
+        theirs.players.W = P('W', 9); theirs.players.X = Object.assign(clone(theirs.players.X), { number: '7', updatedAt: 9 });
+        theirs.teams.tA = Object.assign(clone(theirs.teams.tA), { memberIds: ['X', 'W'], updatedAt: 9 });
+        theirs.teams.tB = Object.assign(clone(theirs.teams.tB), { memberIds: ['Y'], updatedAt: 10 });
+        const r = migrate(JSON.parse(JSON.stringify(theirs)));
+        applyMerge(mine, r.db, planMerge(mine, r.db));
+        eq(mine.teams.tA.memberIds.slice().sort(), ['L', 'W', 'X'], 'A 隊：我的 L 留著、對方加的 W 進來、Y 已被移到 B 隊');
+        eq(mine.teams.tB.memberIds, ['Y'], 'B 隊有 Y');
+        eq([mine.players.X.number, mine.players.X.note], ['7', '腳踝舊傷'], '背號更新、備註保留');
+        eq(JSON.stringify(mine.matches[m.id]), before, '舊比賽完全不變');
+        eq(computeMatchStats(mine.matches[m.id], mine).players.X.attack.pt, 1);
     });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
