@@ -411,13 +411,34 @@
     .rtable tr.team td:first-child { background: var(--bg); }
     .rtable td.g { border-left: 1px solid var(--line); }
     .img-only { display: none; }
+    .rot-worst { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 8px; border-left: 4px solid var(--viz-bad); background: var(--bg); font-size: 13px; line-height: 1.5; }
+    .rot-worst b { font-size: 15px; }
+    .rot-list { display: flex; flex-direction: column; }
+    .mini-court { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; margin: 4px 0 2px; max-width: 360px; }
+    .mc-net { grid-column: 1 / -1; text-align: center; font-size: 10px; font-weight: 800; color: var(--muted); letter-spacing: 6px; border-bottom: 2px solid var(--muted); line-height: 1.4; }
+    .mc-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 40px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: 13px; font-weight: 700; padding: 2px; text-align: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .mc-cell small { font-size: 10px; color: var(--muted); font-weight: 700; }
+    .mc-cell.setter { border-color: var(--pos-s); background: color-mix(in srgb, var(--pos-s) 18%, var(--surface)); }
+    .mc-cell.srv small { color: var(--ink); }
+    .rot-row { padding: 8px 0 8px 10px; border-top: 1px solid var(--line); border-left: 4px solid transparent; }
+    .rot-row.worst { border-left-color: var(--viz-bad); background: var(--bg); }
+    .rot-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+    .rot-top b { font-size: 14px; }
+    .rot-top span { font-size: 12px; color: var(--muted); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .rot-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--muted); }
+    .rot-stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+    .rot-stats .rs-main { flex-basis: 100%; font-size: 14px; color: var(--ink); }
+    .rot-stats .rs-main small { margin-left: 6px; font-size: 11px; color: var(--muted); }
+    .rot-worst .rw-main { font-size: 15px; font-weight: 800; }
     .img-only .rtable { width: 100%; font-size: 12px; }
     .img-only .rtable th, .img-only .rtable td { padding: 6px 4px; }
     #reportPage [data-sec] { scroll-margin-top: 104px; }
     .rp-nav { position: sticky; top: 0; z-index: 4; background: var(--bg); display: flex; flex-direction: column; gap: 6px; padding-block: 6px; margin-block: -6px; }
     .rp-jump { display: flex; gap: 6px; overflow-x: auto; }
     .rp-jump button { flex: 0 0 auto; border: 1px solid var(--chip-line); background: var(--surface); color: var(--ink); border-radius: 8px; min-height: 36px; padding: 0 9px; font-size: 13px; font-weight: 700; }
-    .rp-jump button.img { margin-left: auto; background: var(--chip-on); border-color: var(--chip-on); color: var(--on-btn); }
+    .rp-navtop { display: flex; align-items: flex-start; gap: 8px; }
+    .rp-navtop .chips { flex: 1; min-width: 0; }
+    .rp-img { flex: 0 0 auto; border: 1px solid var(--chip-on); background: var(--chip-on); color: var(--on-btn); border-radius: 8px; min-height: 40px; padding: 0 10px; font-size: 13px; font-weight: 700; }
     .rv-head { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 13px; color: var(--muted); font-weight: 700; }
     .rv-head b { color: var(--ink); font-size: 17px; }
     .rv-result { font-size: 16px; font-weight: 800; line-height: 1.4; }
@@ -1156,7 +1177,8 @@ function replaySet(set, match) {
         subsUsed: 0, tally: { 欄中: 0, 背: 0, 大砲: 0 },
         openRally: [], lastEntry: null, server: null
     };
-    let open = [];
+    let open = [], rotIdx = 0;              // 第幾輪（這一局開始的陣容是 0；轉一次 +1，6 輪一循環）
+    const turn = d => { rotIdx = ((rotIdx + d) % 6 + 6) % 6; };
     (set.log || []).forEach(e => {
         st.lastEntry = e;
         if (e.k === 'ev') {
@@ -1170,11 +1192,12 @@ function replaySet(set, match) {
                 id: e.id, no: st.rallies.length + 1, serve, server,
                 events: open.concat([ev]), winner,
                 score: { us: st.score.us, them: st.score.them },
-                t: e.t, pending: !!e.pending, ts: e.ts || null, end: ev
+                t: e.t, pending: !!e.pending, ts: e.ts || null, end: ev,
+                rot: st.rotation ? { idx: rotIdx, slots: Object.assign({}, st.rotation.slots) } : null
             });
             open = [];
             if (serve !== null) {
-                if (serve === 'them' && winner === 'us' && st.rotation) st.rotation = rotateLineup(st.rotation, 1);
+                if (serve === 'them' && winner === 'us' && st.rotation) { st.rotation = rotateLineup(st.rotation, 1); turn(1); }
                 st.serving = winner;
             }
         } else if (e.k === 'sub') {
@@ -1185,7 +1208,7 @@ function replaySet(set, match) {
                 else ['libero', 'libero2'].forEach(k => { if (st.rotation[k] === e.outP) st.rotation[k] = e.inP; });
             }
         } else if (e.k === 'rot') {
-            if (st.rotation) st.rotation = rotateLineup(st.rotation, e.dir >= 0 ? 1 : -1);
+            if (st.rotation) { st.rotation = rotateLineup(st.rotation, e.dir >= 0 ? 1 : -1); turn(e.dir >= 0 ? 1 : -1); }
         } else if (e.k === 'lineup') {
             st.rotation = cloneLineup(e.lineup);
         } else if (e.k === 'tally') {
@@ -1200,6 +1223,57 @@ function replaySet(set, match) {
         if (st.serving === 'us') st.server = st.rotation.slots[1] || null;
     }
     return st;
+}
+// 輪轉分析：每一輪的得失分、接發轉輪率、最長連續失分（卡在這一輪轉不掉）。
+// 輪次用「舉球員站在幾號位」分（各局可以合起來比）；那一球場上不是剛好一位舉球員，就用「這一局的第幾輪」。
+// 失分不會讓我們轉輪，所以連續失分一定發生在同一輪裡。卡最久看接發成功率（對方發球時拿下這一分、轉到下一輪）。opts.setIdx = 只看那一局
+const ROT_MIN_RECV = 3;
+function rotationStats(match, db, opts) {
+    const only = opts && typeof opts.setIdx === 'number' ? opts.setIdx : null;
+    const rows = {};
+    let tracked = false;
+    match.sets.forEach((set, i) => {
+        if (only !== null && i !== only) return;
+        const st = replaySet(set, match);
+        let run = null;
+        st.rallies.forEach(r => {
+            if (!r.rot) { run = null; return; }
+            tracked = true;
+            const setters = [1, 2, 3, 4, 5, 6].filter(n => r.rot.slots[n] && positionOf(match, i, r.rot.slots[n], db) === 'S');
+            const key = setters.length === 1 ? 'S' + setters[0] : `R${i}-${r.rot.idx}`;
+            const row = rows[key] || (rows[key] = { key, setterSlot: setters.length === 1 ? setters[0] : null, setIdx: setters.length === 1 ? null : i, idx: r.rot.idx, p1: [], lineups: {}, won: 0, lost: 0, recv: 0, sideOut: 0, serve: 0, serveWon: 0, maxRun: null });
+            const lk = [1, 2, 3, 4, 5, 6].map(n => r.rot.slots[n] || '').join('|');
+            (row.lineups[lk] || (row.lineups[lk] = { slots: Object.assign({}, r.rot.slots), n: 0 })).n++;
+            const p1 = r.rot.slots[1];
+            if (p1 && row.p1.indexOf(p1) === -1) row.p1.push(p1);
+            if (r.winner === 'us') row.won++; else row.lost++;
+            if (r.serve === 'them') { row.recv++; if (r.winner === 'us') row.sideOut++; }
+            if (r.serve === 'us') { row.serve++; if (r.winner === 'us') row.serveWon++; }
+            if (r.winner === 'them') {
+                if (run && run.key === key) { run.n++; run.to = { us: r.score.us, them: r.score.them }; }
+                else run = { key, n: 1, setNo: i + 1, from: { us: r.score.us, them: r.score.them - 1 }, to: { us: r.score.us, them: r.score.them } };
+                if (!row.maxRun || run.n > row.maxRun.n) row.maxRun = { n: run.n, setNo: run.setNo, from: Object.assign({}, run.from), to: Object.assign({}, run.to) };
+            } else run = null;
+        });
+    });
+    const list = Object.values(rows).sort((a, b) => (a.setterSlot === null) - (b.setterSlot === null) || (a.setterSlot || 0) - (b.setterSlot || 0) || (a.setIdx || 0) - (b.setIdx || 0) || a.idx - b.idx);
+    list.forEach(r => {
+        r.sideOutRate = r.recv ? r.sideOut / r.recv : null;
+        // 這一輪場上的六個人：顯示最常出現的那一組；variants = 不同陣容有幾組（換人、各局先發不同）
+        const ls = Object.values(r.lineups).sort((a, b) => b.n - a.n);
+        r.slots = ls.length ? ls[0].slots : {};
+        r.variants = ls.length;
+        delete r.lineups;
+    });
+    // 卡最久：接發成功率（轉輪率）最低的那一輪；一樣低就看接發失敗次數較多的。
+    // 接發少於 ROT_MIN_RECV 次的輪次不比（0/1 這種太少，不能說是卡住）；全部都太少才在全部裡面比
+    const pool = list.filter(r => r.recv >= ROT_MIN_RECV).length ? list.filter(r => r.recv >= ROT_MIN_RECV) : list.filter(r => r.recv > 0);
+    let worst = null;
+    pool.forEach(r => {
+        const fails = r.recv - r.sideOut, wf = worst ? worst.recv - worst.sideOut : -1;
+        if (!worst || r.sideOutRate < worst.sideOutRate || (r.sideOutRate === worst.sideOutRate && fails > wf)) worst = r;
+    });
+    return { tracked, rows: list, worst };
 }
 // 一局要打到目標分且領先 2 分；進行中的局回傳 null
 function setWinnerOf(score, target) {
@@ -2852,6 +2926,46 @@ function runSelfTests() {
         eq([mine.players.X.number, mine.players.X.note], ['7', '腳踝舊傷'], '背號更新、備註保留');
         eq(JSON.stringify(mine.matches[m.id]), before, '舊比賽完全不變');
         eq(computeMatchStats(mine.matches[m.id], mine).players.X.attack.pt, 1);
+    });
+    T('輪轉分析：每一輪的得失分、接發轉輪率、最長連續失分；依舉球員號位分輪，可以跨局合併', () => {
+        const ids = ['S', 'A', 'B', 'C', 'D', 'E'];
+        const m = newMatch({ formatKey: 'bo3', roster: ids.map(id => ({ id, name: id, number: '', positions: id === 'S' ? ['S'] : ['OH'] })) });
+        const set = m.sets[0];
+        set.lineup = newLineup({ 1: 'S', 2: 'A', 3: 'B', 4: 'C', 5: 'D', 6: 'E' }, null); set.firstServe = 'them';
+        const W = () => E('attack', 'pt', 'A', 'spike'), L = () => E('team', 'opp_pt');
+        // 對方發球：連失 3 分（卡在舉球員 1 號位）→ 得分轉輪（舉球員到 6 號位）→ 我方發球得 1、失 1 → 對方發球失 1 → 轉輪得分
+        set.log.push(L(), L(), L(), W(), W(), L(), L(), W());
+        const st = replaySet(set, m);
+        eq(st.rallies.map(r => r.rot.idx).join(''), '00001111', '第幾輪：第 4 球得分後才轉');
+        eq(st.rallies[4].rot.slots[6], 'S', '轉輪後舉球員在 6 號位');
+        const rs = rotationStats(m, null);
+        ok(rs.tracked);
+        eq(rs.rows.map(r => r.key), ['S1', 'S6'], '依舉球員號位分輪（S1 = 舉球員在 1 號位）');
+        const s1 = rs.rows[0], s6 = rs.rows[1];
+        eq([s1.won, s1.lost, s1.recv, s1.sideOut, s1.maxRun.n], [1, 3, 4, 1, 3], 'S1：接發 4 次只轉成 1 次、最長連失 3');
+        eq([s1.maxRun.from, s1.maxRun.to, s1.maxRun.setNo], [{ us: 0, them: 0 }, { us: 0, them: 3 }, 1], '連失從 0:0 到 0:3');
+        eq([s6.won, s6.lost, s6.serve, s6.serveWon, s6.recv, s6.sideOut, s6.maxRun.n], [2, 2, 2, 1, 2, 1, 2], 'S6：我方發球 2 得 1；接發 2 轉 1；連失 2');
+        eq(rs.worst.key, 'S1', '卡最久的是 S1（接發 4 次只成功 1 次；S6 只接發 2 次，太少不比）');
+        eq([s1.slots[1], s1.slots[4], s1.variants, s6.slots[6], s6.slots[1]], ['S', 'C', 1, 'S', 'A'], '每一輪場上的六個人（S6：舉球員在 6 號位、A 在 1 號位發球）');
+        // 沒有舉球員資料：改用這一局的第幾輪
+        const m2 = clone(m); m2.roster.forEach(r => { r.positions = ['OH']; });
+        eq(rotationStats(m2, null).rows.map(r => r.key), ['R0-0', 'R0-1'], '沒有舉球員就用第幾輪');
+        // 沒有先發陣容：看不出輪轉
+        const m3 = clone(m); m3.sets[0].lineup = null;
+        eq([rotationStats(m3, null).tracked, rotationStats(m3, null).worst], [false, null]);
+        eq(rotationStats(m, null, { setIdx: 1 }).rows.length, 0, '只看第 2 局（沒打）');
+        // 連失最長的輪次不一定最卡：S1 連失 3 但接發 6 次成功 3（50%）；S6 最長只連失 2，但接發 4 次只成功 1（25%）→ 卡最久是 S6
+        const m4 = clone(m);
+        m4.sets.forEach(x => { x.lineup = newLineup({ 1: 'S', 2: 'A', 3: 'B', 4: 'C', 5: 'D', 6: 'E' }, null); x.firstServe = 'them'; });
+        m4.sets[0].log = [L(), L(), L(), W(), L(), L(), W()];
+        m4.sets[1].log = [W(), L(), L()];
+        m4.sets[2].log = [W(), L(), L()];
+        const rs4 = rotationStats(m4, null), by = k => rs4.rows.find(r => r.key === k);
+        eq([by('S1').recv, by('S1').sideOut, by('S1').maxRun.n], [6, 3, 3], 'S1：接發 6 成功 3、最長連失 3');
+        eq([by('S6').recv, by('S6').sideOut, by('S6').maxRun.n], [4, 1, 2], 'S6：接發 4 只成功 1、最長連失 2');
+        eq(rs4.worst.key, 'S6', '卡最久看接發成功率，不是最長連失');
+        const few = clone(m4); few.sets[1].log = []; few.sets[2].log = [];
+        eq(rotationStats(few, null).worst.key, 'S1', '接發少於 3 次的輪次（S6 只有 2 次）不比');
     });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
@@ -4840,6 +4954,29 @@ function careerDefHtml(st) {
     const legends = (st.receive.total ? pdefLegend('recv', '接發') : '') + (hasDig ? pdefLegend('all', '防守') : '') + (hasFix ? pdefLegend('fix', '修正球') : '');
     return `<div class="card"><h2>接發與防守</h2>${legends}${rows.join('')}<div class="note">只算已覆盤的球；不管當時在哪一隊都合併計算。</div></div>`;
 }
+/* ===== 輪轉分析：哪一輪卡最久（連續失分最多、轉不掉） ===== */
+function rotLabel(r) { return r.setterSlot ? `舉球員在 ${r.setterSlot} 號位` : `第 ${r.setIdx + 1} 局第 ${r.idx + 1} 輪`; }
+// 小球場：前排 4・3・2、後排 5・6・1，名字寫在格子裡；舉球員標色、1 號位是發球的人
+function miniCourtHtml(r, nm) {
+    const cell = n => { const pid = r.slots[n]; return `<span class="mc-cell${r.setterSlot === n ? ' setter' : ''}${n === 1 ? ' srv' : ''}"><small>${n}${r.setterSlot === n ? '・舉' : n === 1 ? '・發' : ''}</small>${pid ? esc(nm(pid)) : '—'}</span>`; };
+    return `<div class="mini-court" aria-label="這一輪場上：${[4, 3, 2, 5, 6, 1].map(n => `${n} 號位 ${r.slots[n] ? nm(r.slots[n]) : '空'}`).join('、')}"><div class="mc-net">網</div>${[4, 3, 2, 5, 6, 1].map(cell).join('')}</div>${r.variants > 1 ? `<div class="note">這一輪有 ${r.variants} 組不同的人（換人或各局先發不同），上面是最常出現的那一組。</div>` : ''}`;
+}
+function rotationCardHtml(m, idx, scope) {
+    const rs = rotationStats(m, DB, idx === null ? null : { setIdx: idx });
+    if (!rs.tracked) return `<div class="card rp-card"><h2>${scope}：輪轉分析</h2><div class="empty">這個範圍沒有記先發陣容，看不出是哪一輪。<br>開新比賽時填好先發（賽前設定或每局開始），之後就會有。</div></div>`;
+    const nm = pid => nameOfIn(m, DB, pid), w = rs.worst;
+    const sc = x => `${x.us}:${x.them}`;
+    const head = w ? `<div class="rot-worst"><b>卡最久：${esc(rotLabel(w))}</b>${miniCourtHtml(w, nm)}
+        <span class="rw-main">接發 ${w.recv} 次，只成功 ${w.sideOut} 次（${fmtPct(w.sideOutRate)}）</span>
+        ${w.maxRun ? `<span>最長連失 ${w.maxRun.n} 分：第 ${w.maxRun.setNo} 局 ${sc(w.maxRun.from)} → ${sc(w.maxRun.to)}</span>` : ''}</div>`
+        : '<div class="note">這個範圍沒有接發（都是我方發球），看不出卡在哪一輪。</div>';
+    const rows = rs.rows.map(r => `<div class="rot-row${r === w ? ' worst' : ''}"><div class="rot-top"><b>${esc(rotLabel(r))}</b></div>${miniCourtHtml(r, nm)}
+        <div class="rot-stats"><span class="rs-main">接發 <b>${r.recv}</b> 次・成功 <b>${r.sideOut}</b> 次${r.recv ? `（<b>${fmtPct(r.sideOutRate)}</b>）` : ''}${r.recv && r.recv < ROT_MIN_RECV ? '<small>次數太少，不比較</small>' : ''}</span><span>得 <b>${r.won}</b>・失 <b>${r.lost}</b></span>
+        <span>最長連失 <b>${r.maxRun ? `${r.maxRun.n} 分` : '—'}</b>${r.maxRun ? `（第 ${r.maxRun.setNo} 局 ${sc(r.maxRun.from)}→${sc(r.maxRun.to)}）` : ''}</span></div></div>`).join('');
+    return `<div class="card rp-card"><h2>${scope}：輪轉分析</h2>${head}
+        <div class="rot-list">${rows}</div>
+        <div class="note">輪次依「舉球員站在幾號位」分（那一局沒有確認舉球員，就用那一局的第幾輪）。接發成功 = 對方發球時我們拿下這一分、轉到下一輪；卡最久 = 接發成功率最低的那一輪（接發少於 ${ROT_MIN_RECV} 次的不比）。最長連失是參考：連續失分不會轉輪，所以那一段就是卡在這一輪。</div></div>`;
+}
 /* ===== 視覺化：對比條（左成功、右失敗）、配球百分比 ===== */
 const POS_VAR = { OH: 'var(--pos-oh)', MB: 'var(--pos-mb)', OPP: 'var(--pos-opp)', S: 'var(--pos-s)', '': 'var(--pos-none)' };
 const vpct = (n, tot) => tot ? Math.round(n / tot * 100) + '%' : '—';
@@ -4922,8 +5059,8 @@ function reportHtml(m) {
         <div class="card"><div class="rp-top"><div><div class="card-label">vs ${esc(m.opponent)}</div><div class="note">${esc(m.date)}${m.event ? '・' + esc(m.event) : ''}・${esc(teamLabel(DB, m.teamId))}${m.recorder ? '・記錄：' + esc(m.recorder) : ''}</div></div>${resultTag}</div>
             <div class="rp-top"><span class="rp-result">${sum.us} : ${sum.them}</span><span class="note">${esc(FORMATS[m.format.bestOf === 5 ? 'bo5' : 'bo3'].label)}</span></div>
             <div class="rp-sets">${started.map(x => `<span class="tagx">第 ${x.no} 局 ${x.score.us}:${x.score.them}</span>`).join('') || '<span class="note">還沒有紀錄</span>'}</div></div>
-        <div class="rp-nav" data-html2canvas-ignore><div class="chips">${chipsHtml([{ value: '', label: '全場' }].concat(started.map(x => ({ value: String(x.no - 1), label: `第 ${x.no} 局` }))), [idx === null ? '' : String(idx)], 'rp-set')}</div>
-            ${ms.rallies ? `<div class="rp-jump">${[['viz', '攻防'], ['pdef', '接發防守'], ['dist', '配球'], ['table', '個人表']].map(x => `<button type="button" data-action="rp-jump" data-k="${x[0]}">${x[1]}</button>`).join('')}<button type="button" class="img" data-action="rp-image">存成圖片</button></div>` : ''}</div>`;
+        <div class="rp-nav" data-html2canvas-ignore><div class="rp-navtop"><div class="chips">${chipsHtml([{ value: '', label: '全場' }].concat(started.map(x => ({ value: String(x.no - 1), label: `第 ${x.no} 局` }))), [idx === null ? '' : String(idx)], 'rp-set')}</div>${ms.rallies ? '<button type="button" class="rp-img" data-action="rp-image">存成圖片</button>' : ''}</div>
+            ${ms.rallies ? `<div class="rp-jump">${[['viz', '攻防'], ['rot', '輪轉'], ['pdef', '接發防守'], ['dist', '配球'], ['table', '個人表']].map(x => `<button type="button" data-action="rp-jump" data-k="${x[0]}">${x[1]}</button>`).join('')}</div>` : ''}</div>`;
     if (!ms.rallies) return h + `<div class="empty">這個範圍還沒有紀錄。</div>
         ${VIEW_MODE ? '' : `<div class="card rp-card">${m.status === 'live' ? `<button class="btn-solid brand block" data-action="resume-match" data-id="${esc(m.id)}">繼續記錄</button>` : `<button class="btn-solid ghost block" data-action="reopen-match" data-id="${esc(m.id)}">重新開啟紀錄（補記或修正）</button>`}
         <button class="btn-solid ghost block" data-action="match-info" data-id="${esc(m.id)}">修改比賽資料（對手、日期…）</button>
@@ -4949,6 +5086,7 @@ function reportHtml(m) {
         ${TALLY_KEYS.some(k => ms.tally[k]) ? metricRow('舊配球', TALLY_KEYS.map(k => [k, ms.tally[k]])) : ''}
         ${ms.tracked ? '' : '<div class="note">這個範圍沒有先發陣容，發球總數與發球成功率顯示「—」。</div>'}</div>`;
     h += `<div data-sec="viz">${vizCardHtml(t, scope)}</div>`;
+    h += `<div data-sec="rot">${rotationCardHtml(m, idx, scope)}</div>`;
     h += `<div data-sec="pdef">${pdefCardHtml(reportPlayerIds(m, ms).filter(pid => ms.players[pid]).map(pid => [pid, ms.players[pid]]), t, pid => nameOfIn(m, DB, pid), scope)}</div>`;
     h += `<div data-sec="dist">${distCardHtml(ms.dist, pid => nameOfIn(m, DB, pid), scope)}</div>`;
     // 個人表
