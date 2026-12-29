@@ -427,6 +427,9 @@
     .rot-top span { font-size: 12px; color: var(--muted); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
     .rot-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--muted); }
     .rot-stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+    .rot-stats .rs-main { flex-basis: 100%; font-size: 14px; color: var(--ink); }
+    .rot-stats .rs-main small { margin-left: 6px; font-size: 11px; color: var(--muted); }
+    .rot-worst .rw-main { font-size: 15px; font-weight: 800; }
     .img-only .rtable { width: 100%; font-size: 12px; }
     .img-only .rtable th, .img-only .rtable td { padding: 6px 4px; }
     #reportPage [data-sec] { scroll-margin-top: 104px; }
@@ -1223,7 +1226,8 @@ function replaySet(set, match) {
 }
 // 輪轉分析：每一輪的得失分、接發轉輪率、最長連續失分（卡在這一輪轉不掉）。
 // 輪次用「舉球員站在幾號位」分（各局可以合起來比）；那一球場上不是剛好一位舉球員，就用「這一局的第幾輪」。
-// 失分不會讓我們轉輪，所以連續失分一定發生在同一輪裡。opts.setIdx = 只看那一局
+// 失分不會讓我們轉輪，所以連續失分一定發生在同一輪裡。卡最久看接發成功率（對方發球時拿下這一分、轉到下一輪）。opts.setIdx = 只看那一局
+const ROT_MIN_RECV = 3;
 function rotationStats(match, db, opts) {
     const only = opts && typeof opts.setIdx === 'number' ? opts.setIdx : null;
     const rows = {};
@@ -1261,11 +1265,13 @@ function rotationStats(match, db, opts) {
         r.variants = ls.length;
         delete r.lineups;
     });
-    // 卡最久：最長連續失分最多的那一輪；一樣多就看接發轉輪率較低的
+    // 卡最久：接發成功率（轉輪率）最低的那一輪；一樣低就看接發失敗次數較多的。
+    // 接發少於 ROT_MIN_RECV 次的輪次不比（0/1 這種太少，不能說是卡住）；全部都太少才在全部裡面比
+    const pool = list.filter(r => r.recv >= ROT_MIN_RECV).length ? list.filter(r => r.recv >= ROT_MIN_RECV) : list.filter(r => r.recv > 0);
     let worst = null;
-    list.forEach(r => {
-        if (!r.maxRun) return;
-        if (!worst || r.maxRun.n > worst.maxRun.n || (r.maxRun.n === worst.maxRun.n && (r.sideOutRate ?? 1) < (worst.sideOutRate ?? 1))) worst = r;
+    pool.forEach(r => {
+        const fails = r.recv - r.sideOut, wf = worst ? worst.recv - worst.sideOut : -1;
+        if (!worst || r.sideOutRate < worst.sideOutRate || (r.sideOutRate === worst.sideOutRate && fails > wf)) worst = r;
     });
     return { tracked, rows: list, worst };
 }
@@ -2939,7 +2945,7 @@ function runSelfTests() {
         eq([s1.won, s1.lost, s1.recv, s1.sideOut, s1.maxRun.n], [1, 3, 4, 1, 3], 'S1：接發 4 次只轉成 1 次、最長連失 3');
         eq([s1.maxRun.from, s1.maxRun.to, s1.maxRun.setNo], [{ us: 0, them: 0 }, { us: 0, them: 3 }, 1], '連失從 0:0 到 0:3');
         eq([s6.won, s6.lost, s6.serve, s6.serveWon, s6.recv, s6.sideOut, s6.maxRun.n], [2, 2, 2, 1, 2, 1, 2], 'S6：我方發球 2 得 1；接發 2 轉 1；連失 2');
-        eq(rs.worst.key, 'S1', '卡最久的是 S1');
+        eq(rs.worst.key, 'S1', '卡最久的是 S1（接發 4 次只成功 1 次；S6 只接發 2 次，太少不比）');
         eq([s1.slots[1], s1.slots[4], s1.variants, s6.slots[6], s6.slots[1]], ['S', 'C', 1, 'S', 'A'], '每一輪場上的六個人（S6：舉球員在 6 號位、A 在 1 號位發球）');
         // 沒有舉球員資料：改用這一局的第幾輪
         const m2 = clone(m); m2.roster.forEach(r => { r.positions = ['OH']; });
@@ -2948,6 +2954,18 @@ function runSelfTests() {
         const m3 = clone(m); m3.sets[0].lineup = null;
         eq([rotationStats(m3, null).tracked, rotationStats(m3, null).worst], [false, null]);
         eq(rotationStats(m, null, { setIdx: 1 }).rows.length, 0, '只看第 2 局（沒打）');
+        // 連失最長的輪次不一定最卡：S1 連失 3 但接發 6 次成功 3（50%）；S6 最長只連失 2，但接發 4 次只成功 1（25%）→ 卡最久是 S6
+        const m4 = clone(m);
+        m4.sets.forEach(x => { x.lineup = newLineup({ 1: 'S', 2: 'A', 3: 'B', 4: 'C', 5: 'D', 6: 'E' }, null); x.firstServe = 'them'; });
+        m4.sets[0].log = [L(), L(), L(), W(), L(), L(), W()];
+        m4.sets[1].log = [W(), L(), L()];
+        m4.sets[2].log = [W(), L(), L()];
+        const rs4 = rotationStats(m4, null), by = k => rs4.rows.find(r => r.key === k);
+        eq([by('S1').recv, by('S1').sideOut, by('S1').maxRun.n], [6, 3, 3], 'S1：接發 6 成功 3、最長連失 3');
+        eq([by('S6').recv, by('S6').sideOut, by('S6').maxRun.n], [4, 1, 2], 'S6：接發 4 只成功 1、最長連失 2');
+        eq(rs4.worst.key, 'S6', '卡最久看接發成功率，不是最長連失');
+        const few = clone(m4); few.sets[1].log = []; few.sets[2].log = [];
+        eq(rotationStats(few, null).worst.key, 'S1', '接發少於 3 次的輪次（S6 只有 2 次）不比');
     });
     T('防守類型：接扣／接吊／Cover／接嗆司各自統計起球與沒起，沒分類的歸在空字串', () => {
         const m = fixtureMatch();
@@ -4949,14 +4967,15 @@ function rotationCardHtml(m, idx, scope) {
     const nm = pid => nameOfIn(m, DB, pid), w = rs.worst;
     const sc = x => `${x.us}:${x.them}`;
     const head = w ? `<div class="rot-worst"><b>卡最久：${esc(rotLabel(w))}</b>${miniCourtHtml(w, nm)}
-        <span>第 ${w.maxRun.setNo} 局 ${sc(w.maxRun.from)} → ${sc(w.maxRun.to)}，連續失 ${w.maxRun.n} 分${w.recv ? `；這一輪接發 ${w.recv} 次只轉成 ${w.sideOut} 次（${fmtPct(w.sideOutRate)}）` : ''}</span></div>`
-        : '<div class="note">這個範圍沒有連續失分。</div>';
+        <span class="rw-main">接發 ${w.recv} 次，只成功 ${w.sideOut} 次（${fmtPct(w.sideOutRate)}）</span>
+        ${w.maxRun ? `<span>最長連失 ${w.maxRun.n} 分：第 ${w.maxRun.setNo} 局 ${sc(w.maxRun.from)} → ${sc(w.maxRun.to)}</span>` : ''}</div>`
+        : '<div class="note">這個範圍沒有接發（都是我方發球），看不出卡在哪一輪。</div>';
     const rows = rs.rows.map(r => `<div class="rot-row${r === w ? ' worst' : ''}"><div class="rot-top"><b>${esc(rotLabel(r))}</b></div>${miniCourtHtml(r, nm)}
-        <div class="rot-stats"><span>得 <b>${r.won}</b>・失 <b>${r.lost}</b></span><span>接發轉輪 <b>${r.recv ? `${r.sideOut}/${r.recv}（${fmtPct(r.sideOutRate)}）` : '—'}</b></span>
+        <div class="rot-stats"><span class="rs-main">接發 <b>${r.recv}</b> 次・成功 <b>${r.sideOut}</b> 次${r.recv ? `（<b>${fmtPct(r.sideOutRate)}</b>）` : ''}${r.recv && r.recv < ROT_MIN_RECV ? '<small>次數太少，不比較</small>' : ''}</span><span>得 <b>${r.won}</b>・失 <b>${r.lost}</b></span>
         <span>最長連失 <b>${r.maxRun ? `${r.maxRun.n} 分` : '—'}</b>${r.maxRun ? `（第 ${r.maxRun.setNo} 局 ${sc(r.maxRun.from)}→${sc(r.maxRun.to)}）` : ''}</span></div></div>`).join('');
     return `<div class="card rp-card"><h2>${scope}：輪轉分析</h2>${head}
         <div class="rot-list">${rows}</div>
-        <div class="note">輪次依「舉球員站在幾號位」分（那一局沒有確認舉球員，就用那一局的第幾輪）。接發轉輪 = 對方發球時我們拿下這一分、轉到下一輪的比例。連續失分不會轉輪，所以最長連失就是在這一輪卡住最久的一段。</div></div>`;
+        <div class="note">輪次依「舉球員站在幾號位」分（那一局沒有確認舉球員，就用那一局的第幾輪）。接發成功 = 對方發球時我們拿下這一分、轉到下一輪；卡最久 = 接發成功率最低的那一輪（接發少於 ${ROT_MIN_RECV} 次的不比）。最長連失是參考：連續失分不會轉輪，所以那一段就是卡在這一輪。</div></div>`;
 }
 /* ===== 視覺化：對比條（左成功、右失敗）、配球百分比 ===== */
 const POS_VAR = { OH: 'var(--pos-oh)', MB: 'var(--pos-mb)', OPP: 'var(--pos-opp)', S: 'var(--pos-s)', '': 'var(--pos-none)' };
